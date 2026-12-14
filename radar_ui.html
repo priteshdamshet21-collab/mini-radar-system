@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ESP32 Mini Radar</title>
+  <style>
+    body {
+      margin: 0;
+      background: #07120c;
+      color: #6eff9e;
+      font-family: monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      gap: 12px;
+    }
+    canvas {
+      background: radial-gradient(circle at 50% 100%, #0d2b1a 0%, #06100a 75%);
+      border: 1px solid #1b5e35;
+      border-radius: 8px;
+      max-width: 96vw;
+    }
+    .hud {
+      display: flex;
+      gap: 20px;
+      font-size: 14px;
+    }
+    button {
+      background: #123b22;
+      color: #8affb1;
+      border: 1px solid #2b8a4e;
+      padding: 6px 14px;
+      font-family: monospace;
+      cursor: pointer;
+      border-radius: 4px;
+    }
+    button:hover { background: #195230; }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <span id="status">STATE: SCANNING</span>
+    <span id="readout">ANGLE: 0° | DIST: -- cm</span>
+    <button id="toggleBtn" onclick="togglePause()">Pause / Resume</button>
+  </div>
+  <canvas id="radar" width="640" height="360"></canvas>
+
+  <script>
+    const MAX_RANGE_CM = 80;
+    const canvas = document.getElementById("radar");
+    const ctx = canvas.getContext("2d");
+    const cx = canvas.width / 2;
+    const cy = canvas.height - 24;
+    const maxR = Math.min(cx - 24, cy - 20);
+
+    let currentAngle = 90;
+    let blips = []; // { angle, dist, ts }
+    let ws;
+
+    function connectWS() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (typeof msg.paused === "boolean") {
+          document.getElementById("status").textContent =
+            msg.paused ? "STATE: PAUSED (IR/UI)" : "STATE: SCANNING";
+        }
+        if (typeof msg.angle === "number") {
+          currentAngle = msg.angle;
+          const dText = (msg.dist !== null && msg.dist > 0) ? `${msg.dist.toFixed(1)} cm` : "OUT";
+          document.getElementById("readout").textContent =
+            `ANGLE: ${currentAngle}° | DIST: ${dText}`;
+          if (msg.dist !== null && msg.dist > 1 && msg.dist <= MAX_RANGE_CM) {
+            blips.push({ angle: msg.angle, dist: msg.dist, ts: performance.now() });
+          }
+        }
+      };
+      ws.onclose = () => setTimeout(connectWS, 1500);
+    }
+
+    function togglePause() {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send("toggle");
+      }
+    }
+
+    function drawRadar(now) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Range arcs (25%, 50%, 75%, 100%)
+      ctx.strokeStyle = "rgba(80, 255, 140, 0.22)";
+      ctx.lineWidth = 1;
+      for (let i = 1; i <= 4; i++) {
+        const r = (maxR * i) / 4;
+        ctx.beginPath();
+        ctx.arc(cx, cy, r, Math.PI, 0, false);
+        ctx.stroke();
+
+        ctx.fillStyle = "rgba(120, 255, 165, 0.55)";
+        ctx.font = "11px monospace";
+        ctx.fillText(`${Math.round((MAX_RANGE_CM * i) / 4)}cm`, cx + r + 4, cy - 2);
+      }
+
+      // Angle grid lines every 30 deg
+      for (let deg = 0; deg <= 180; deg += 30) {
+        const rad = (deg * Math.PI) / 180;
+        const x = cx - Math.cos(rad) * maxR;
+        const y = cy - Math.sin(rad) * maxR;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(x, y);
+        ctx.stroke();
+      }
+
+      // Active sweep line
+      const sweepRad = (currentAngle * Math.PI) / 180;
+      ctx.strokeStyle = "#5dff93";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx - Math.cos(sweepRad) * maxR, cy - Math.sin(sweepRad) * maxR);
+      ctx.stroke();
+
+      // Fading object blips
+      blips = blips.filter((b) => now - b.ts < 2200);
+      for (const b of blips) {
+        const alpha = Math.max(0, 1 - (now - b.ts) / 2200);
+        const r = (b.dist / MAX_RANGE_CM) * maxR;
+        const rad = (b.angle * Math.PI) / 180;
+        const bx = cx - Math.cos(rad) * r;
+        const by = cy - Math.sin(rad) * r;
+
+        ctx.fillStyle = `rgba(255, 70, 70, ${alpha.toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(bx, by, 5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      requestAnimationFrame(drawRadar);
+    }
+
+    connectWS();
+    requestAnimationFrame(drawRadar);
+  </script>
+</body>
+</html>
